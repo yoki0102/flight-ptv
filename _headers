@@ -1,0 +1,24 @@
+# Deployment cache headers — Cloudflare Pages & Netlify both honour this
+# file at the repository root. GitHub Pages ignores it but applies a
+# reasonable 10-minute default that's fine for a static site.
+
+# Hashed JS bundle: content-addressed filename → safe to cache forever.
+/dist/app.bundle.*.js
+  Cache-Control: public, max-age=31536000, immutable
+
+# Heavy static assets — change rarely, no content hash in the path, so
+# we use a shorter (1 day) max-age but allow stale-while-revalidate so
+# the browser shows the old asset instantly while pulling the new one
+# in the background.
+/assets/*.webp
+  Cache-Control: public, max-age=86400, stale-while-revalidate=2592000
+/assets/*.svg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=2592000
+/assets/boeing_777-300er_model/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=2592000
+
+# HTML: short cache so a redeploy is picked up within a few minutes.
+/*.html
+  Cache-Control: public, max-age=300, must-revalidate
+/
+  Cache-Control: public, max-age=300, must-revalidate

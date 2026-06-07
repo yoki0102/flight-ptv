@@ -1,0 +1,516 @@
+<!DOCTYPE html><html lang="zh" style="--en-tracking-tight: 0.3em; --en-tracking-wide: 0.29em;"><head>
+
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- HTML is served with a short-lived (or no) cache so users always see
+     the latest code-version reference. The actual JS bundle has a content
+     hash baked into its filename (dist/app.bundle.<hash>.js — rewritten
+     by build.sh on every rebuild), so the bundle itself can be served
+     with a year-long, immutable Cache-Control: when the code changes the
+     filename changes, and the browser fetches the new bundle automatically
+     without ever serving stale code. Same pattern works for any hashed
+     asset; the un-hashed assets in assets/ change rarely and can also be
+     served with long caching by the host (GitHub Pages, Cloudflare, etc.). -->
+<meta http-equiv="Cache-Control" content="no-cache">
+<title>Flight PTV</title>
+<style>
+  :root {
+    --brand: #0b3d5e;
+    --brand-soft: #6fb8e8;
+    --bg: #000;
+    --fg: #fff;
+    /* User-tweakable letter-spacing for English text (uppercase labels & destinations) */
+    --en-tracking-tight: 0.04em;   /* big titles like destination */
+    --en-tracking-wide:  0.4em;    /* small UPPERCASE captions, "WELCOME ABOARD", labels */
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: var(--fg);
+    overflow: hidden;
+    /* Single unified font for the entire UI. Per-glyph fallback:
+       - Latin / digits → Ubuntu
+       - CJK (zh / zhTrad) → Chiron GoRound TC, then PingFang/Hiragino/MSYH */
+    font-family: "Ubuntu", "Chiron GoRound TC", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-weight: 400;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  /* Force consistent weight on every text element — no bolds, no thins */
+  body, button, span, div, p {
+    font-weight: 400;
+  }
+  #root { width: 100%; height: 100%; position: relative; }
+  canvas { display: block; }
+  .ptv { position: absolute; inset: 0; overflow: hidden; background: #000; }
+  .three-canvas { position: absolute; inset: 0; z-index: 0; }
+  .ui-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+  .ui-layer.tappable { pointer-events: auto; cursor: pointer; }
+
+  .status-icons {
+    position: absolute; top: 22px; right: 28px;
+    display: flex; gap: 18px; align-items: center;
+    z-index: 5; opacity: 0.9;
+  }
+  .status-icons svg { width: 22px; height: 22px; fill: #fff; opacity: 0.85; }
+
+  .welcome {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    transition: opacity 700ms ease;
+  }
+  .welcome-logo {
+    height: var(--logo-size, 150px);
+    width: auto;
+    opacity: 0.95;
+    filter: drop-shadow(0 2px 18px rgba(0,0,0,0.45));
+    pointer-events: none;
+  }
+  .welcome .tap-hint {
+    position: absolute; bottom: 64px; left: 50%;
+    transform: translateX(-50%);
+    font-size: 13px; letter-spacing: 0.4em;
+    color: rgba(255,255,255,0.55);
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 0.85; }
+  }
+
+  .reveal {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 700ms ease;
+  }
+  .reveal-logo {
+    height: var(--reveal-logo-size, 80px); width: auto; opacity: 0.95;
+    margin-bottom: 28px;
+    filter: drop-shadow(0 2px 14px rgba(0,0,0,0.4));
+    transform: translateY(var(--reveal-logo-y, 0px));
+  }
+  .reveal .lead {
+    font-size: var(--reveal-lead-size, 30px); letter-spacing: 0.04em;
+    color: rgba(255,255,255,0.85);
+    margin-bottom: 22px; font-weight: 400;
+    transform: translateY(var(--reveal-lead-y, 0px));
+  }
+  /* English destination uses Ubuntu Condensed — narrower glyphs that
+     read tighter than regular Ubuntu for long city names like TORONTO,
+     without needing to crop the SlotReel boxes. CJK destination keeps
+     the default Ubuntu / Chiron stack from the body font-family. */
+  .reveal .destination.en {
+    font-family: "Ubuntu Condensed", "Ubuntu", sans-serif;
+    /* Zero letter-spacing and padding for English destinations — the
+       cumulative-measureText pipeline in app.jsx already gives each
+       SlotReel a box width matching browser inline rendering. Any extra
+       CSS letter-spacing on inline-blocks gets distributed unevenly by
+       different browser engines (Chrome dumps it all between the first
+       and second box, Safari spreads evenly) and that was the cause of
+       the irregular A-N / S-B gaps in long names like JOHANNESBURG. */
+    letter-spacing: 0;
+    padding-left: 0;
+  }
+  .reveal .destination {
+    font-size: var(--reveal-dest-size, 140px); font-weight: 400;
+    letter-spacing: var(--reveal-dest-tracking, 0.04em); color: #fff;
+    /* Browsers append letter-spacing AFTER the last character too, which
+       makes element width = visible_width + trailing_X. text-align: center
+       then offsets the visible text X/2 to the left. Matching padding-left
+       on the start side cancels out this asymmetry, so the text expands
+       symmetrically from the actual center as tracking changes. */
+    padding-left: var(--reveal-dest-tracking, 0.04em);
+    /* drop-shadow (not text-shadow) so the soft halo applies to the
+       outline of the destination as a whole instead of each SlotReel's
+       inner glyph — text-shadow gets clipped by SlotReel's overflow:
+       hidden, producing a box-shaped dark frame around each letter
+       cell that looks like an opaque background. */
+    filter: drop-shadow(0 4px 12px rgba(0,0,0,0.45));
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    transform: translateY(var(--reveal-dest-y, 0px));
+  }
+  .reveal .destination-en {
+    margin-top: 14px; font-size: 18px;
+    letter-spacing: var(--en-tracking-wide); color: rgba(255,255,255,0.7);
+    text-transform: uppercase; font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+  /* Staggered reveal: the brushwing logo fades in with its parent .reveal
+     layer, but the text lines (lead + destination + destination-en) stay
+     hidden until --reveal-text-delay seconds AFTER the .fade-in class is
+     added. Fade-out (when .fade-in is removed) uses 0 delay so the layer
+     dismisses cleanly. */
+  .reveal .lead,
+  .reveal .destination,
+  .reveal .destination-en {
+    opacity: 0;
+    transition: opacity 600ms ease;
+  }
+  .reveal.fade-in .lead,
+  .reveal.fade-in .destination,
+  .reveal.fade-in .destination-en {
+    opacity: 1;
+    transition-delay: var(--reveal-text-delay, 0s);
+  }
+
+  .hud { position: absolute; inset: 0; opacity: 0; transition: opacity 900ms ease; }
+  .hud.visible { opacity: 1; }
+  .hud .corner-bl { position: absolute; bottom: 24px; left: 28px; display: flex; flex-direction: column; gap: 4px; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,0.6); }
+  .hud .corner-bl .label { font-size: 10px; letter-spacing: var(--en-tracking-wide); opacity: 0.7; text-transform: uppercase; }
+  .hud .corner-bl .value { font-size: 22px; font-weight: 400; }
+  .hud .corner-br { position: absolute; bottom: 24px; right: 28px; text-align: right; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,0.6); }
+  .hud .corner-br .row { display: flex; gap: 22px; justify-content: flex-end; }
+  .hud .corner-br .stat .label { font-size: 10px; letter-spacing: var(--en-tracking-wide); opacity: 0.7; text-transform: uppercase; }
+  .hud .corner-br .stat .value { font-size: 22px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  .hud .top-strap { position: absolute; top: 22px; left: 28px; display: flex; align-items: center; gap: 14px; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+  .hud .top-strap .mark { width: 28px; height: auto; }
+  .hud .top-strap .flight { font-size: 12px; letter-spacing: var(--en-tracking-wide); text-transform: uppercase; opacity: 0.85; }
+
+  .glare {
+    position: absolute; inset: 0; z-index: 3;
+    pointer-events: none;
+    background:
+      linear-gradient(110deg, rgba(255,235,180,0.06) 0%, rgba(255,235,180,0) 28%, rgba(255,235,180,0) 60%, rgba(255,235,180,0.05) 100%),
+      radial-gradient(ellipse at 110% -10%, rgba(255,220,160,0.08), transparent 40%);
+    mix-blend-mode: screen;
+  }
+
+  .fade-out { opacity: 0 !important; }
+  .fade-in { opacity: 1 !important; }
+
+  /* Loading screen — full-screen black with the Cathay brushwing centered.
+     The brushwing colour lerps from Cathay teal at 0% to white at 100% as
+     loading progresses, then the whole screen fades to reveal the welcome
+     once the earth textures finish loading. The logo is rendered as a
+     CSS mask-image so its background-color (driven by React inline style)
+     IS the visible glyph colour. */
+  .loading-screen {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    z-index: 100;
+    pointer-events: none;
+    transition: opacity 800ms ease;
+  }
+  .loading-screen.hidden {
+    opacity: 0;
+  }
+  .loading-logo {
+    position: absolute;
+    top: 50%; left: 50%;
+    /* Match welcome-logo height so the swap is seamless. The SVG
+       brushwing has an aspect ratio of 49.8:60 ≈ 0.83. */
+    height: var(--logo-size, 150px);
+    width: calc(var(--logo-size, 150px) * 0.83);
+    transform: translate(-50%, -50%);
+    opacity: 0.95;
+    filter: drop-shadow(0 2px 18px rgba(0,0,0,0.45));
+    -webkit-mask: url('assets/brushwing.svg') no-repeat center / contain;
+            mask: url('assets/brushwing.svg') no-repeat center / contain;
+    /* Smooth colour ramp on top of the per-frame React updates so we never
+       jitter even if loadProgress comes in steps. */
+    transition: background-color 220ms cubic-bezier(.3,.7,.4,1);
+    background-color: #006b6e;
+  }
+
+  /* Map overlay — fades in after the settling phase, sits in the negative
+     space at top of frame opened up by the camera's view-offset. */
+  .map-overlay {
+    position: absolute;
+    top: 6%;
+    left: 50%;
+    transform: translateX(-50%) translateY(-12px);
+    text-align: center;
+    color: rgba(255,255,255,0.92);
+    opacity: 0;
+    transition: opacity 700ms ease, transform 700ms ease;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .map-overlay.visible {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+  .map-overlay-mark {
+    height: var(--map-overlay-logo-size, 80px);
+    width: auto;
+    opacity: 0.92;
+    filter: drop-shadow(0 1px 10px rgba(0,0,0,0.5));
+  }
+  /* Small italic "Enjoy your journey" / "祝你旅途愉快！欢迎来到" line
+     above the destination. Inherits the body font stack (same as
+     .destination for CJK), so italic style + Latin glyphs render in
+     matched Ubuntu / Chiron. Independent X + Y + size CSS variables. */
+  .map-overlay-sub {
+    margin-top: 14px;
+    font-size: var(--map-overlay-sub-size, 24px);
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: 0.02em;
+    color: rgba(255,255,255,0.88);
+    text-shadow: 0 1px 8px rgba(0,0,0,0.5);
+    transform: translate(
+      var(--map-overlay-sub-x, -70px),
+      var(--map-overlay-sub-y, 80px)
+    );
+  }
+  /* Destination city — CJK uses regular weight (Ubuntu / Chiron
+     bolds tend to look heavy for Chinese glyphs at display size).
+     English variant overrides to bold below. Independent Y + size
+     CSS variables. */
+  .map-overlay-city {
+    margin-top: 6px;
+    font-size: var(--map-overlay-city-size, 120px);
+    font-weight: 400;
+    letter-spacing: 0.06em;
+    color: #fff;
+    text-shadow: 0 1px 10px rgba(0,0,0,0.6);
+    transform: translateY(var(--map-overlay-city-y, 70px));
+  }
+  /* English city: same font + bold weight as the Reveal screen's
+     .destination.en (Ubuntu Condensed). Zero letter-spacing for
+     clean kerning. */
+  .map-overlay-city.en {
+    font-family: "Ubuntu Condensed", "Ubuntu", sans-serif;
+    font-weight: 700;
+    letter-spacing: 0;
+  }
+  /* Staggered map-overlay reveal: brushwing logo appears with the
+     .map-overlay.visible fade, the two text lines (sub + city) wait
+     until --map-text-delay seconds after that. Symmetric to the
+     reveal-phase stagger above. */
+  .map-overlay .map-overlay-sub,
+  .map-overlay .map-overlay-city {
+    opacity: 0;
+    transition: opacity 600ms ease;
+  }
+  .map-overlay.visible .map-overlay-sub,
+  .map-overlay.visible .map-overlay-city {
+    opacity: 1;
+    transition-delay: var(--map-text-delay, 0s);
+  }
+
+  /* First-paint brushwing logo. Renders the moment the browser parses
+     the inline CSS — no JS/React/Three.js needed — so the user sees
+     Cathay branding immediately instead of a blank black screen while
+     the heavy bundles (Three, React, Babel, GLTFLoader) download. The
+     React LoadingScreen later mounts on top with the same visual; we
+     then remove this layer in App's useEffect so they don't stack. */
+  .initial-loading {
+    position: fixed;
+    inset: 0;
+    background: #000;
+    z-index: 99;
+    pointer-events: none;
+    transition: opacity 400ms ease;
+  }
+  .initial-loading.hidden { opacity: 0; }
+  .initial-brushwing {
+    position: absolute;
+    top: 50%; left: 50%;
+    height: 150px;
+    width: calc(150px * 0.83); /* brushwing svg aspect ratio 49.8:60 */
+    transform: translate(-50%, -50%);
+    background-color: #006b6e; /* Cathay teal — same as React LoadingScreen start color */
+    -webkit-mask: url('assets/brushwing.svg') no-repeat center / contain;
+            mask: url('assets/brushwing.svg') no-repeat center / contain;
+    opacity: 0.95;
+    filter: drop-shadow(0 2px 18px rgba(0,0,0,0.45));
+  }
+
+</style>
+</head>
+<body>
+  <!-- First-paint brushwing — visible the instant CSS parses. Removed by
+       React's App useEffect once the LoadingScreen takes over. -->
+  <div id="initial-loading" class="initial-loading">
+    <div class="initial-brushwing"></div>
+  </div>
+
+  <div id="root"></div>
+
+  <script>
+    // Global pause manager — every animation in the app uses __pause.now()
+    // instead of performance.now(). When paused, this clock freezes, so all
+    // time-driven animations stop. Resuming shifts the offset forward so
+    // animations pick up exactly where they left off (no jump).
+    window.__pause = window.__pause || (function () {
+      const cbs = new Set();
+      let flag = false, at = 0, offset = 0;
+      return {
+        now() { return (flag ? at : performance.now()) - offset; },
+        isPaused() { return flag; },
+        toggle() {
+          if (flag) { offset += performance.now() - at; flag = false; }
+          else      { at = performance.now(); flag = true; }
+          cbs.forEach(cb => cb(flag));
+        },
+        on(cb) { cbs.add(cb); return () => cbs.delete(cb); },
+      };
+    })();
+
+    // Pausable timeout / interval — drop-in replacements that respect the
+    // global pause state. Both use rAF so they freeze cleanly when paused.
+    window.__pauseTimeout = function (fn, ms) {
+      const start = window.__pause.now();
+      let id;
+      const tick = () => {
+        if (window.__pause.now() - start >= ms) fn();
+        else id = requestAnimationFrame(tick);
+      };
+      id = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(id);
+    };
+    window.__pauseInterval = function (fn, ms) {
+      let last = window.__pause.now();
+      let id;
+      const tick = () => {
+        const n = window.__pause.now();
+        if (n - last >= ms) { last = n; fn(); }
+        id = requestAnimationFrame(tick);
+      };
+      id = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(id);
+    };
+  </script>
+
+  <script>
+    window.__TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+      "direction": "outbound",
+      "destination": "多伦多",
+      "destinationTrad": "多倫多",
+      "destinationEn": "TORONTO",
+      "destinationLat": 43.6777,
+      "destinationLng": -79.6248,
+      "originLabel": "香港",
+      "originLabelTrad": "香港",
+      "originEn": "HONG KONG",
+      "originLat": 22.3080,
+      "originLng": 113.9185,
+      "markerSize": 0.2,
+      "labelSize": 0.4,
+      "labelOffsetScale": 0.5,
+      "arcSpeed": 0.2,
+      "arcWidth": 5,
+      "arcColor": "#e6e6e6",
+      "zoomAltitude": 2,
+      "planeScale": 1.5,
+      "planeColor": "#e6e6e6",
+      "planeFadeS": 0.5,
+      "planeSpinSpeed": 0.8,
+      "planeBillboard": 0,
+      "planePitch": -1,
+      "zoomSpeed1": 0.45,
+      "zoomSpeed2": 0.45,
+      "zoomS2MinS": 1.5,
+      "settleSpeed": 0.3,
+      "flipSpeed": 0.6,
+      "arcPreS": -1,
+      "mapOverlayLogoSize": 80,
+      "mapOverlaySubX": -70,
+      "mapOverlaySubY": 80,
+      "mapOverlaySubSize": 24,
+      "mapOverlayCityY": 70,
+      "mapOverlayCitySize": 120,
+      "revealTextDelayS": 0.3,
+      "mapTextDelayS": 1,
+      "mapEarthSize": 0.8,
+      "greetingZh": "歡迎",
+      "greetingEn": "WELCOME ABOARD",
+      "tapHint": "TAP ANYWHERE TO BEGIN",
+      "leadZh": "祝您旅途愉快！欢迎前往",
+      "accent": "#6fb8e8",
+      "lang": "en",
+      "earthScale": 1.9,
+      "wideTracking": 0.4,
+      "rotationSpeed": 0,
+      "cameraOffsetDeg": 95,
+      "startingLng": 180,
+      "rimFresnel": 1,
+      "atmoHalo": 1,
+      "atmoRadius": 1,
+      "panelBgAlpha": 0.45,
+      "logoSize": 150,
+      "revealLogoSize": 80,
+      "revealLogoY": 0,
+      "revealLeadY": 0,
+      "revealDestY": 0,
+      "revealLeadSize": 30,
+      "revealDestSize": 140,
+      "revealDestTracking": 0.04,
+      "revealHoldS": 0.5,
+      "revealFadeDelayS": 0.8
+    }/*EDITMODE-END*/;
+  </script>
+
+  <!-- Open TCP/TLS handshakes to the CDNs the moment the parser sees
+       these tags, so downstream <script>/<link> downloads start sooner. -->
+  <link rel="preconnect" href="https://unpkg.com" crossorigin="">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+
+  <!-- Preload the heaviest static assets in parallel with the JS bundles.
+       Without these the browser only discovers them after earth.jsx runs,
+       which adds ~1 round-trip to first paint of the globe. -->
+  <link rel="preload" href="assets/16k_earth_daymap.webp"   as="image">
+  <link rel="preload" href="assets/16k_earth_nightmap.webp" as="image">
+  <link rel="preload" href="assets/stars-milky-way-8k.webp" as="image">
+  <link rel="preload" href="assets/brushwing.svg"    as="image">
+  <link rel="preload" href="assets/boeing_777-300er_model/scene.glb" as="fetch" crossorigin="anonymous">
+
+  <!-- Three.js r147 — last release that ships examples/js (UMD) so we
+       can use the standalone GLTFLoader without ESM/importmap, which
+       avoided the "Multiple instances of Three.js" warning where the
+       loader's ESM THREE didn't match the scene's UMD THREE and the
+       loaded GLTF model never rendered. r147 also still has
+       sRGBEncoding for the renderer/textures (earth.jsx auto-detects
+       which API is available, see the SRGBColorSpace guards). -->
+  <script src="https://unpkg.com/three@0.147.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.147.0/examples/js/loaders/GLTFLoader.js"></script>
+  <!-- DRACOLoader — decodes Draco-compressed geometry inside the Boeing
+       777 .glb. The decoder itself is fetched lazily from unpkg the
+       first time a Draco-compressed model is parsed; it runs in a Web
+       Worker so the main thread stays responsive. -->
+  <script src="https://unpkg.com/three@0.147.0/examples/js/loaders/DRACOLoader.js"></script>
+  <!-- Fat-line ("Line2") helpers — WebGL clamps native LineBasicMaterial
+       linewidth to 1px on most platforms, so the arc gets rendered as a
+       camera-facing instanced quad strip via LineGeometry + LineMaterial
+       to get user-controllable thickness. -->
+  <script src="https://unpkg.com/three@0.147.0/examples/js/lines/LineSegmentsGeometry.js"></script>
+  <script src="https://unpkg.com/three@0.147.0/examples/js/lines/LineGeometry.js"></script>
+  <script src="https://unpkg.com/three@0.147.0/examples/js/lines/LineMaterial.js"></script>
+  <script src="https://unpkg.com/three@0.147.0/examples/js/lines/LineSegments2.js"></script>
+  <script src="https://unpkg.com/three@0.147.0/examples/js/lines/Line2.js"></script>
+  <script>
+    // GLTFLoader + DRACOLoader were attached to THREE in r147 examples/js.
+    // Mirror them on window for parity with the previous ESM-via-importmap
+    // setup so earth.jsx can keep using `window.GLTFLoader` / `window.DRACOLoader`.
+    if (window.THREE && window.THREE.GLTFLoader) {
+      window.GLTFLoader = window.THREE.GLTFLoader;
+      if (window.THREE.DRACOLoader) window.DRACOLoader = window.THREE.DRACOLoader;
+      window.dispatchEvent(new Event('GLTFLoaderReady'));
+    }
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&amp;family=Ubuntu+Condensed&amp;family=Chiron+GoRound+TC:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <!-- Production React builds — minified, no dev-time warnings/checks.
+       Roughly 130 KB smaller and a tick faster at runtime than the .development.js bundles. -->
+  <script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+
+  <!-- Pre-bundled, minified application code (built from tweaks-panel.jsx,
+       earth.jsx and app.jsx by build.sh via esbuild). Replaces the previous
+       in-browser babel-standalone pipeline, which had to download ~400 KB
+       of Babel and re-compile the sources on every page load. The hashed
+       filename in the URL is rewritten by build.sh on every rebuild, so
+       this <script> can be safely served with a long Cache-Control. -->
+  <script src="dist/app.bundle.707bb037.js"></script>
+
+
+</body></html>
